@@ -62,13 +62,13 @@ jobs:
 
       - name: Create Pull Request
         if: steps.check_update.outputs.has_update == 'true'
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ github.token }}
           commit-message: "chore: update @wox-launcher/wox-plugin sdk to ${{ steps.check_update.outputs.latest_version }}"
-          # Use a fixed branch name so repeated updates recycle the same pull request
-          # instead of opening a new PR for every SDK version.
-          branch: "update-sdk"
+          # Fixed branch name in the ci/ namespace so repeated updates recycle
+          # the same pull request instead of opening a new PR per SDK version.
+          branch: "ci/update-sdk"
           title: "chore: update @wox-launcher/wox-plugin sdk to ${{ steps.check_update.outputs.latest_version }}"
           body: |
             A newer version of the `@wox-launcher/wox-plugin` SDK has been detected.
