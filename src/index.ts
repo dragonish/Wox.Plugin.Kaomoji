@@ -16,6 +16,7 @@ const MAX_AI_TEXT_LENGTH = 40
 const MAX_AI_CATEGORY_LENGTH = 24
 const AI_DEBOUNCE_MS = 300
 const AI_LOCAL_RESULT_THRESHOLD = 5
+const AI_RESULT_CACHE_TTL_MS = 5 * 60 * 1000
 
 const appIcon: WoxImage = {
   ImageType: "relative",
@@ -28,6 +29,13 @@ let aiModel: AI.AIModel | undefined
 let aiThinkingMode: AI.ChatThinkingMode = "non_thinking"
 let latestQueryId = ""
 let pendingAiTimer: ReturnType<typeof setTimeout> | undefined
+
+interface AiResultCache {
+  key: string
+  entries: KaomojiEntry[]
+  at: number
+}
+let aiResultCache: AiResultCache | undefined
 
 // GetThemeColors costs one round trip per call, so remember the palette for a
 // while: a single query response can hold 100 results with previews.
@@ -471,7 +479,7 @@ async function failAiPlaceholder(ctx: Context, placeholderId: string): Promise<v
   })
 }
 
-async function handleAiResult(ctx: Context, query: Query, placeholderId: string, shownTexts: Set<string>, raw: string): Promise<void> {
+async function handleAiResult(ctx: Context, query: Query, search: string, placeholderId: string, shownTexts: Set<string>, raw: string): Promise<void> {
   if (query.Id !== latestQueryId) {
     return
   }
@@ -511,8 +519,7 @@ async function handleAiResult(ctx: Context, query: Query, placeholderId: string,
   const theme = await previewTheme(ctx)
   const labels = await fetchLabels(ctx)
   const group = await t(ctx, "ai_group")
-  const results = aiEntries.map((entry, i) => buildResult(entry, theme, labels, `ai-${i}-${textHash(entry.text)}`, group))
-  const [first, ...rest] = results
+  const first = buildResult(aiEntries[0], theme, labels, `ai-0-${textHash(aiEntries[0].text)}`, group)
   if (query.Id !== latestQueryId) {
     return
   }
@@ -524,13 +531,42 @@ async function handleAiResult(ctx: Context, query: Query, placeholderId: string,
     Preview: first.Preview,
     Actions: first.Actions
   })
-  if (rest.length > 0 && query.Id === latestQueryId) {
+  // Wox 2.5.2 appends the full snapshot returned by PushResults to the current
+  // list, duplicating the group header and placeholder. For multiple AI items,
+  // cache them and refresh the query so the next response renders one group.
+  if (aiEntries.length > 1 && query.Id === latestQueryId && typeof api.RefreshQuery === "function") {
+    const cache: AiResultCache = { key: aiCacheKey(search), entries: aiEntries, at: Date.now() }
+    aiResultCache = cache
     try {
-      await api.PushResults(ctx, query, rest)
+      await api.RefreshQuery(ctx, { PreserveSelectedIndex: true })
     } catch {
-      // best-effort, same as the placeholder update
+      if (aiResultCache === cache) {
+        aiResultCache = undefined
+      }
     }
   }
+}
+
+function aiCacheKey(search: string): string {
+  return search.trim().toLowerCase()
+}
+
+function getCachedAiEntries(search: string): KaomojiEntry[] | undefined {
+  if (!aiResultCache) {
+    return undefined
+  }
+  if (Date.now() - aiResultCache.at >= AI_RESULT_CACHE_TTL_MS) {
+    aiResultCache = undefined
+    return undefined
+  }
+  if (aiResultCache.key !== aiCacheKey(search)) {
+    return undefined
+  }
+  return aiResultCache.entries
+}
+
+function clearAiCache(): void {
+  aiResultCache = undefined
 }
 
 function shouldRequestAi(search: string, matched: KaomojiEntry[]): boolean {
@@ -578,7 +614,7 @@ async function startAiMatch(ctx: Context, query: Query, search: string, model: A
     }
     try {
       if (data.trim()) {
-        await handleAiResult(ctx, query, placeholderId, shownTexts, data)
+        await handleAiResult(ctx, query, search, placeholderId, shownTexts, data)
       } else {
         await failAiPlaceholder(ctx, placeholderId)
       }
@@ -648,6 +684,7 @@ export const plugin: Plugin = {
   init: async (ctx: Context, initParams: PluginInitParams) => {
     api = initParams.API
     clearPendingAi()
+    clearAiCache()
     latestQueryId = ""
     buildIndex()
     // `AIChatStream` with a required model only exists in newer Wox builds.
@@ -672,10 +709,13 @@ export const plugin: Plugin = {
       await api.OnSettingChanged(ctx, (_settingCtx, key, value) => {
         if (key === SETTING_AI_ENABLED_KEY) {
           aiEnabled = aiSupported && parseBoolean(value, false)
+          clearAiCache()
         } else if (key === SETTING_AI_MODEL_KEY) {
           aiModel = parseAiModel(value)
+          clearAiCache()
         } else if (key === SETTING_AI_THINKING_MODE_KEY) {
           aiThinkingMode = parseAiThinkingMode(value)
+          clearAiCache()
         }
       })
     } catch {
@@ -713,7 +753,22 @@ export const plugin: Plugin = {
     }
     const matched = searchKaomoji(search, MAX_LOCAL_RESULTS)
     const results = matched.map((entry, i) => buildResult(entry, theme, labels, `${i}-${textHash(entry.text)}`))
-    if (query.Id && query.Id === latestQueryId && aiEnabled && aiModel && shouldRequestAi(search, matched)) {
+    const cachedEntries = aiEnabled && aiModel ? getCachedAiEntries(search) : undefined
+    if (cachedEntries) {
+      const group = await t(ctx, "ai_group")
+      const seen = new Set<string>(matched.map(entry => aiDedupeKey(entry.text)))
+      const entries = cachedEntries.filter(entry => {
+        const key = aiDedupeKey(entry.text)
+        if (!key || seen.has(key)) {
+          return false
+        }
+        seen.add(key)
+        return true
+      })
+      entries.forEach((entry, i) => {
+        results.push(buildResult(entry, theme, labels, `ai-${i}-${textHash(entry.text)}`, group))
+      })
+    } else if (query.Id && query.Id === latestQueryId && aiEnabled && aiModel && shouldRequestAi(search, matched)) {
       const placeholderId = `ai-placeholder:${query.Id}`
       results.push({
         Id: placeholderId,

@@ -12,6 +12,7 @@ interface MockApi {
   api: PublicAPI
   updated: UpdatableResult[]
   pushed: Result[][]
+  refreshes: Array<{ preserveSelectedIndex: boolean; selectedResultId?: string }>
   streams: Array<{ model: AI.AIModel; conversations: AI.Conversation[]; options: AI.ChatOptions }>
   changeSetting: (key: string, value: string) => void
 }
@@ -19,6 +20,7 @@ interface MockApi {
 function makeApi(settings: Record<string, string>, stream?: StreamHandler): MockApi {
   const updated: UpdatableResult[] = []
   const pushed: Result[][] = []
+  const refreshes: MockApi["refreshes"] = []
   const streams: MockApi["streams"] = []
   let settingChanged: SettingChangedHandler | undefined
   const api = {
@@ -53,12 +55,16 @@ function makeApi(settings: Record<string, string>, stream?: StreamHandler): Mock
     PushResults: async (_ctx: Context, _query: Query, results: Result[]): Promise<boolean> => {
       pushed.push(results)
       return true
+    },
+    RefreshQuery: async (_ctx: Context, param: { PreserveSelectedIndex?: boolean; SelectedResultId?: string }): Promise<void> => {
+      refreshes.push({ preserveSelectedIndex: !!param.PreserveSelectedIndex, selectedResultId: param.SelectedResultId })
     }
   }
   return {
     api: api as unknown as PublicAPI,
     updated,
     pushed,
+    refreshes,
     streams,
     changeSetting: (key: string, value: string): void => {
       settingChanged?.({} as Context, key, value)
@@ -150,7 +156,14 @@ describe("AI matching", () => {
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_test_1)")
     expect(mock.updated[0].SubTitle).toBe("happy")
-    expect(mock.pushed.flat().map(result => result.Title)).toEqual(["(ai_test_2)"])
+    expect(mock.pushed).toHaveLength(0)
+    expect(mock.refreshes).toEqual([{ preserveSelectedIndex: true, selectedResultId: undefined }])
+
+    const refreshed = (await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY, "refresh-query-1"))) as Result[]
+    const aiResults = refreshed.filter(result => result.Group === "ai_group")
+    expect(aiResults.map(result => result.Title)).toEqual(["(ai_test_1)", "(ai_test_2)"])
+    expect(refreshed.some(result => result.Id?.startsWith("ai-placeholder:"))).toBe(false)
+    expect(mock.streams).toHaveLength(1)
   })
 
   test("debounces the AI request after typing stops", async () => {
@@ -335,7 +348,12 @@ describe("AI matching", () => {
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_dup)")
-    expect(mock.pushed.flat().map(result => result.Title)).toEqual(["(=dup2=)"])
+    expect(mock.pushed).toHaveLength(0)
+    expect(mock.refreshes).toHaveLength(1)
+
+    const refreshed = (await plugin.query({} as Context, makeQuery("neutral_face", "refresh-query-2"))) as Result[]
+    expect(refreshed.filter(result => result.Group === "ai_group").map(result => result.Title)).toEqual(["(ai_dup)", "(=dup2=)"])
+    expect(mock.streams).toHaveLength(1)
   })
 
   test("caps AI results at the configured limit", async () => {
@@ -350,7 +368,12 @@ describe("AI matching", () => {
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_limit_0)")
-    expect(mock.pushed.flat()).toHaveLength(7)
+    expect(mock.pushed).toHaveLength(0)
+    expect(mock.refreshes).toHaveLength(1)
+
+    const refreshed = (await plugin.query({} as Context, makeQuery("limit", "refresh-query-3"))) as Result[]
+    expect(refreshed.filter(result => result.Group === "ai_group")).toHaveLength(8)
+    expect(mock.streams).toHaveLength(1)
   })
 
   test("normalizes categories and falls back to ai when missing or too long", async () => {
@@ -368,7 +391,10 @@ describe("AI matching", () => {
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_cat_1)")
     expect(mock.updated[0].SubTitle).toBe("Very Long Category Name")
-    expect(mock.pushed.flat().map(result => result.SubTitle)).toEqual(["ai"])
+    expect(mock.pushed).toHaveLength(0)
+
+    const refreshed = (await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY, "refresh-query-4"))) as Result[]
+    expect(refreshed.filter(result => result.Group === "ai_group").map(result => result.SubTitle)).toEqual(["Very Long Category Name", "ai"])
   })
 
   test("keeps the placeholder pending after AIChatStream resolves until finished", async () => {
@@ -444,6 +470,7 @@ describe("AI matching", () => {
 
     expect(mock.updated).toHaveLength(0)
     expect(mock.pushed).toHaveLength(0)
+    expect(mock.refreshes).toHaveLength(0)
   })
 
   test("uses the configured thinking mode", async () => {
