@@ -7,7 +7,6 @@ function mockApi(): PublicAPI {
     Log: async () => {},
     GetSetting: async () => "false",
     OnSettingChanged: async () => {},
-    OnMRURestore: async () => {},
     GetThemeColors: async () => ({
       Background: "#111111",
       Text: "#eeeeee",

@@ -1,4 +1,4 @@
-import { AI, Context, MRUData, Plugin, PluginInitParams, PublicAPI, Query, Result, ResultAction, UpdatableResult, WoxImage, WoxPreviewTag } from "@wox-launcher/wox-plugin"
+import { AI, Context, Plugin, PluginInitParams, PublicAPI, Query, RestoreQueryResultRequest, Result, ResultAction, UpdatableResult, WoxImage, WoxPreviewTag } from "@wox-launcher/wox-plugin"
 import * as fs from "fs"
 import * as os from "os"
 import * as path from "path"
@@ -260,8 +260,14 @@ function buildResult(entry: KaomojiEntry, theme: PreviewTheme, labels: PreviewLa
     Title: entry.text,
     SubTitle: subtitleFor(entry),
     Icon: iconFor(entry),
-    // Node.js SDK name for the stable identity the core's MRU hashes by.
-    ScoreKey: entry.text,
+    IdentityKey: entry.text,
+    Restore: {
+      Data: {
+        text: entry.text,
+        category: entry.category,
+        source: entry.sources.includes("ai") ? "ai" : ""
+      }
+    },
     Preview: buildKaomojiPreview(entry.text, previewTagsFor(entry, labels), theme),
     Actions: buildActions(entry, uid)
   }
@@ -721,24 +727,6 @@ export const plugin: Plugin = {
     } catch {
       // Setting change notifications are best-effort during init.
     }
-    try {
-      await api.OnMRURestore(ctx, async (restoreCtx: Context, mruData: MRUData) => {
-        const text = mruData.ContextData["text"]
-        if (!text) {
-          return null
-        }
-        const source = mruData.ContextData["source"]
-        const entry = findByText(text) ?? (source === "ai" ? aiEntry(text, mruData.ContextData["category"]) : undefined)
-        if (!entry) {
-          return null
-        }
-        const theme = await previewTheme(restoreCtx)
-        const labels = await fetchLabels(restoreCtx)
-        return buildResult(entry, theme, labels, `mru-${textHash(entry.text)}`)
-      })
-    } catch {
-      // MRU restore is optional; the plugin works without it.
-    }
     await api.Log(ctx, "Info", `Kaomoji plugin initialized with ${entries.length} entries, AI enabled: ${aiEnabled}`)
   },
 
@@ -784,5 +772,20 @@ export const plugin: Plugin = {
       scheduleAiMatch(ctx, query, search, model, placeholderId, shownTexts)
     }
     return results
+  },
+
+  restoreQueryResult: async (ctx: Context, request: RestoreQueryResultRequest): Promise<Result | null> => {
+    const text = request.Data?.["text"] || request.IdentityKey
+    if (!text) {
+      return null
+    }
+    const source = request.Data?.["source"]
+    const entry = findByText(text) ?? (source === "ai" ? aiEntry(text, request.Data?.["category"]) : undefined)
+    if (!entry) {
+      return null
+    }
+    const theme = await previewTheme(ctx)
+    const labels = await fetchLabels(ctx)
+    return buildResult(entry, theme, labels, `restore-${textHash(entry.text)}`)
   }
 }

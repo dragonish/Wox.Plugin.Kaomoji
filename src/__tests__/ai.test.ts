@@ -1,4 +1,4 @@
-import { AI, Context, MRUData, PublicAPI, Query, Result, UpdatableResult, WoxImage } from "@wox-launcher/wox-plugin"
+import { AI, Context, PublicAPI, Query, RestoreQueryResultRequest, Result, UpdatableResult, WoxImage } from "@wox-launcher/wox-plugin"
 import { plugin } from "../index"
 
 const MODEL_JSON = JSON.stringify({ Name: "test-model", Provider: "openai", ProviderAlias: "work" })
@@ -29,7 +29,6 @@ function makeApi(settings: Record<string, string>, stream?: StreamHandler): Mock
     OnSettingChanged: async (_ctx: Context, callback: SettingChangedHandler): Promise<void> => {
       settingChanged = callback
     },
-    OnMRURestore: async (): Promise<void> => {},
     GetThemeColors: async (): Promise<Record<string, unknown>> => ({
       Background: "#111111",
       Text: "#eeeeee",
@@ -552,26 +551,49 @@ describe("AI matching", () => {
     expect(mock.streams).toHaveLength(0)
   })
 
-  test("restores AI-generated kaomoji from MRU context data", async () => {
+  test("restores AI-generated kaomoji from restore data", async () => {
     const mock = makeApi({ aiEnabled: "false", aiModel: "" })
-    let restore: ((ctx: Context, data: MRUData) => Promise<Result | null>) | undefined
-    mock.api.OnMRURestore = async (_ctx, callback) => {
-      restore = callback
-    }
     await initPlugin(mock)
 
-    const result = await restore?.(
-      {} as Context,
-      {
-        PluginID: "plugin",
-        Title: "(ai_mru)",
-        SubTitle: "happy",
-        Icon: { ImageType: "relative", ImageData: "images/app.svg" },
-        ContextData: { text: "(ai_mru)", category: "happy", source: "ai" }
-      } as MRUData
-    )
+    const result = await plugin.restoreQueryResult?.({} as Context, {
+      IdentityKey: "(ai_restore)",
+      Data: { text: "(ai_restore)", category: "happy", source: "ai" },
+      Title: "(ai_restore)",
+      SubTitle: "happy",
+      Icon: { ImageType: "relative", ImageData: "images/app.svg" },
+      Env: {} as RestoreQueryResultRequest["Env"]
+    })
 
-    expect(result?.Title).toBe("(ai_mru)")
+    expect(result?.Title).toBe("(ai_restore)")
     expect(result?.SubTitle).toBe("happy")
+    expect(result?.IdentityKey).toBe("(ai_restore)")
+    expect(result?.Restore?.Data).toEqual({ text: "(ai_restore)", category: "happy", source: "ai" })
+  })
+
+  test("returns null when a restored kaomoji no longer exists", async () => {
+    const mock = makeApi({ aiEnabled: "false", aiModel: "" })
+    await initPlugin(mock)
+
+    const result = await plugin.restoreQueryResult?.({} as Context, {
+      IdentityKey: "(missing)",
+      Data: { text: "(missing)", category: "unknown", source: "" },
+      Title: "(missing)",
+      SubTitle: "",
+      Icon: { ImageType: "relative", ImageData: "images/app.svg" },
+      Env: {} as RestoreQueryResultRequest["Env"]
+    })
+
+    expect(result).toBeNull()
+  })
+
+  test("marks query results with IdentityKey and Restore data", async () => {
+    const mock = makeApi({ aiEnabled: "false", aiModel: "" })
+    await initPlugin(mock)
+
+    const results = (await plugin.query({} as Context, makeQuery("happy"))) as Result[]
+    const result = results[0]
+
+    expect(result.IdentityKey).toBe(result.Title)
+    expect(result.Restore?.Data?.["text"]).toBe(result.Title)
   })
 })

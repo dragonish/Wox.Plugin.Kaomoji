@@ -16,8 +16,8 @@ leaving the launcher.
   theme.
 - **Copy or save** — copy the text, copy a themed PNG, or save a `.png` / `.txt`
   file to the desktop.
-- **Recent picks** — previously used kaomoji are restored through Wox's MRU
-  support, so favourites come back quickly.
+- **Recent picks** — previously used kaomoji are restorable results in Wox, so
+  favourites come back quickly from Homepage, result hotkeys and aliases.
 - **AI suggestions (optional)** — with Wox's built-in AI enabled, searches with
   sparse local results can ask the selected Wox AI model for extra kaomoji after
   a short typing pause.
@@ -141,16 +141,16 @@ loaded by Wox.
 
 ## Project layout
 
-| Path                        | Purpose                                                           |
-| --------------------------- | ----------------------------------------------------------------- |
-| `src/index.ts`              | Plugin entry point: queries, results, actions and MRU restore     |
-| `src/lib.ts`                | Search index, query parser, scoring and browse sampling           |
-| `src/preview.ts`            | Webview preview HTML, theming and font sizing                     |
-| `src/image.ts`              | PNG rendering, font resolution and font collection handling       |
-| `src/data.json`             | Generated dataset bundled with the plugin                         |
-| `scripts/generate-data.mjs` | Data pipeline that merges and normalises the upstream datasets    |
-| `plugin.json`               | Wox manifest: trigger keyword, i18n strings, icon and MRU feature |
-| `Makefile`                  | Install, data, build, test, lint, format and packaging tasks      |
+| Path                        | Purpose                                                          |
+| --------------------------- | ---------------------------------------------------------------- |
+| `src/index.ts`              | Plugin entry point: queries, results, actions and result restore |
+| `src/lib.ts`                | Search index, query parser, scoring and browse sampling          |
+| `src/preview.ts`            | Webview preview HTML, theming and font sizing                    |
+| `src/image.ts`              | PNG rendering, font resolution and font collection handling      |
+| `src/data.json`             | Generated dataset bundled with the plugin                        |
+| `scripts/generate-data.mjs` | Data pipeline that merges and normalises the upstream datasets   |
+| `plugin.json`               | Wox manifest: trigger keyword, i18n strings, icon and features   |
+| `Makefile`                  | Install, data, build, test, lint, format and packaging tasks     |
 
 ## License
 
