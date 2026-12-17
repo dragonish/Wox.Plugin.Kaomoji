@@ -18,8 +18,9 @@ leaving the launcher.
   file to the desktop.
 - **Recent picks** — previously used kaomoji are restored through Wox's MRU
   support, so favourites come back quickly.
-- **AI suggestions (optional)** — with Wox's built-in AI enabled, searches of
-  two or more characters can ask the selected Wox AI model for extra kaomoji.
+- **AI suggestions (optional)** — with Wox's built-in AI enabled, searches with
+  sparse local results can ask the selected Wox AI model for extra kaomoji after
+  a short typing pause.
 - **Localized UI** — English, Simplified Chinese and Japanese, with
   per-character font fallback for kaomoji that mix kana, CJK, braille, symbols
   and emoji.
@@ -59,9 +60,11 @@ folder exists.
 ## AI matching
 
 Wox can ask its built-in AI model for extra kaomoji when the local catalogue is
-not enough. Open Wox settings → Plugins → Kaomoji, enable **AI matching**, and
-pick the model to use. Local results are shown immediately; AI suggestions
-arrive afterwards in their own **AI** group.
+not enough. Open Wox settings → Plugins → Kaomoji, enable **AI matching**, pick
+the model to use, and choose a **Thinking mode** if needed. Local results are
+shown immediately; once typing pauses, sparse-result searches (and searches
+without field filters or an exact local match) ask the model and show AI
+suggestions afterwards in their own **AI** group.
 
 ## Search syntax
 

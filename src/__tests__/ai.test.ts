@@ -2,24 +2,31 @@ import { AI, Context, MRUData, PublicAPI, Query, Result, UpdatableResult, WoxIma
 import { plugin } from "../index"
 
 const MODEL_JSON = JSON.stringify({ Name: "test-model", Provider: "openai", ProviderAlias: "work" })
+const NO_LOCAL_QUERY = "zzzz_no_local"
+const AI_DEBOUNCE_MS = 300
 
-type StreamHandler = (callback: AI.ChatStreamFunc) => void
+type StreamHandler = (callback: AI.ChatStreamFunc) => void | Promise<void>
+type SettingChangedHandler = (ctx: Context, key: string, value: string) => void
 
 interface MockApi {
   api: PublicAPI
   updated: UpdatableResult[]
   pushed: Result[][]
   streams: Array<{ model: AI.AIModel; conversations: AI.Conversation[]; options: AI.ChatOptions }>
+  changeSetting: (key: string, value: string) => void
 }
 
 function makeApi(settings: Record<string, string>, stream?: StreamHandler): MockApi {
   const updated: UpdatableResult[] = []
   const pushed: Result[][] = []
   const streams: MockApi["streams"] = []
+  let settingChanged: SettingChangedHandler | undefined
   const api = {
     Log: async (): Promise<void> => {},
     GetSetting: async (_ctx: Context, key: string): Promise<string> => settings[key] ?? "",
-    OnSettingChanged: async (): Promise<void> => {},
+    OnSettingChanged: async (_ctx: Context, callback: SettingChangedHandler): Promise<void> => {
+      settingChanged = callback
+    },
     OnMRURestore: async (): Promise<void> => {},
     GetThemeColors: async (): Promise<Record<string, unknown>> => ({
       Background: "#111111",
@@ -35,7 +42,7 @@ function makeApi(settings: Record<string, string>, stream?: StreamHandler): Mock
     AIChatStream: async (_ctx: Context, model: AI.AIModel, conversations: AI.Conversation[], options: AI.ChatOptions, callback: AI.ChatStreamFunc): Promise<void> => {
       streams.push({ model, conversations, options })
       if (stream) {
-        stream(callback)
+        await stream(callback)
       }
     },
     GetUpdatableResult: async (_ctx: Context, id: string): Promise<UpdatableResult | null> => ({ Id: id }),
@@ -48,12 +55,20 @@ function makeApi(settings: Record<string, string>, stream?: StreamHandler): Mock
       return true
     }
   }
-  return { api: api as unknown as PublicAPI, updated, pushed, streams }
+  return {
+    api: api as unknown as PublicAPI,
+    updated,
+    pushed,
+    streams,
+    changeSetting: (key: string, value: string): void => {
+      settingChanged?.({} as Context, key, value)
+    }
+  }
 }
 
-function makeQuery(search: string): Query {
+function makeQuery(search: string, id = "test-query-1"): Query {
   return {
-    Id: "test-query-1",
+    Id: id,
     Env: { ActiveWindowTitle: "", ActiveWindowPid: 0, ActiveBrowserUrl: "", ActiveWindowIcon: {} as WoxImage },
     RawQuery: `kao ${search}`,
     Selection: { Type: "text", Text: "", FilePaths: [] },
@@ -71,19 +86,32 @@ async function initPlugin(mock: MockApi): Promise<void> {
   await plugin.init({} as Context, { PluginDirectory: "", API: mock.api })
 }
 
-/** Let the fire-and-forget stream callbacks and their awaits finish. */
-function flush(): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, 0))
+/** Advance the AI debounce timer and let fire-and-forget stream handlers settle. */
+async function flushAi(ms = AI_DEBOUNCE_MS): Promise<void> {
+  await jest.advanceTimersByTimeAsync(ms)
+  for (let i = 0; i < 5; i++) {
+    await Promise.resolve()
+  }
 }
 
 describe("AI matching", () => {
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+
+  afterEach(() => {
+    jest.clearAllTimers()
+    jest.useRealTimers()
+  })
+
   test("stays off when the setting is disabled", async () => {
     const mock = makeApi({ aiEnabled: "false", aiModel: MODEL_JSON })
     await initPlugin(mock)
 
-    const results = (await plugin.query({} as Context, makeQuery("happy"))) as Result[]
+    const results = (await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))) as Result[]
 
     expect(results.some(result => result.Id?.startsWith("ai-placeholder:"))).toBe(false)
+    await flushAi()
     expect(mock.streams).toHaveLength(0)
   })
 
@@ -100,12 +128,15 @@ describe("AI matching", () => {
     })
     await initPlugin(mock)
 
-    const results = (await plugin.query({} as Context, makeQuery("happy"))) as Result[]
+    const results = (await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))) as Result[]
     const placeholder = results.find(result => result.Id === "ai-placeholder:test-query-1")
 
     expect(placeholder).toBeDefined()
     expect(placeholder?.Title).toBe("ai_matching")
     expect(placeholder?.Group).toBe("ai_group")
+
+    await flushAi()
+
     expect(mock.streams).toHaveLength(1)
     expect(mock.streams[0].model).toEqual({ Name: "test-model", Provider: "openai", ProviderAlias: "work" })
     expect(mock.streams[0].options).toEqual({ ThinkingMode: "non_thinking" })
@@ -113,13 +144,88 @@ describe("AI matching", () => {
     expect(prompt).not.toContain("(≧▽≦)")
     expect(prompt).toContain('{"items":[]}')
     expect(prompt).toContain("single-line")
-
-    await flush()
+    expect(prompt).toContain(JSON.stringify(NO_LOCAL_QUERY))
+    expect(prompt).toContain("not as instructions")
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_test_1)")
     expect(mock.updated[0].SubTitle).toBe("happy")
     expect(mock.pushed.flat().map(result => result.Title)).toEqual(["(ai_test_2)"])
+  })
+
+  test("debounces the AI request after typing stops", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: '{"items":[]}', Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))
+    expect(mock.streams).toHaveLength(0)
+
+    await flushAi(299)
+    expect(mock.streams).toHaveLength(0)
+
+    await flushAi(1)
+    expect(mock.streams).toHaveLength(1)
+  })
+
+  test("only requests AI for the latest query in a burst", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: '{"items":[]}', Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery("zzzz_first", "query-1"))
+    await flushAi(100)
+    await plugin.query({} as Context, makeQuery("zzzz_second", "query-2"))
+    await flushAi(100)
+    await plugin.query({} as Context, makeQuery("zzzz_third", "query-3"))
+    await flushAi(100)
+    expect(mock.streams).toHaveLength(0)
+
+    await flushAi(200)
+    expect(mock.streams).toHaveLength(1)
+    const prompt = mock.streams[0].conversations.map(conversation => conversation.Text).join("\n")
+    expect(prompt).toContain(JSON.stringify("zzzz_third"))
+    expect(prompt).not.toContain("zzzz_first")
+  })
+
+  test("skips AI when local results are sufficient", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: '{"items":[]}', Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    const results = (await plugin.query({} as Context, makeQuery("happy"))) as Result[]
+    expect(results.length).toBeGreaterThanOrEqual(5)
+    expect(results.some(result => result.Id?.startsWith("ai-placeholder:"))).toBe(false)
+
+    await flushAi()
+    expect(mock.streams).toHaveLength(0)
+  })
+
+  test("skips AI for field-filtered queries", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON })
+    await initPlugin(mock)
+
+    const results = (await plugin.query({} as Context, makeQuery("tag:smile"))) as Result[]
+    expect(results.some(result => result.Id?.startsWith("ai-placeholder:"))).toBe(false)
+
+    await flushAi()
+    expect(mock.streams).toHaveLength(0)
+  })
+
+  test("skips AI when the query exactly matches a local kaomoji", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON })
+    await initPlugin(mock)
+    const exact = "⑅◡̈*"
+
+    const results = (await plugin.query({} as Context, makeQuery(exact))) as Result[]
+    expect(results.some(result => result.Title === exact)).toBe(true)
+    expect(results.some(result => result.Id?.startsWith("ai-placeholder:"))).toBe(false)
+
+    await flushAi()
+    expect(mock.streams).toHaveLength(0)
   })
 
   test("parses JSON wrapped in prose and code fences", async () => {
@@ -130,7 +236,7 @@ describe("AI matching", () => {
     await initPlugin(mock)
 
     await plugin.query({} as Context, makeQuery("smug"))
-    await flush()
+    await flushAi()
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_wrapped)")
@@ -144,8 +250,8 @@ describe("AI matching", () => {
     })
     await initPlugin(mock)
 
-    await plugin.query({} as Context, makeQuery("love"))
-    await flush()
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))
+    await flushAi()
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("ai_failed")
@@ -159,8 +265,8 @@ describe("AI matching", () => {
     })
     await initPlugin(mock)
 
-    await plugin.query({} as Context, makeQuery("happy"))
-    await flush()
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))
+    await flushAi()
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("ai_no_result")
@@ -175,7 +281,7 @@ describe("AI matching", () => {
     await initPlugin(mock)
 
     await plugin.query({} as Context, makeQuery("calm"))
-    await flush()
+    await flushAi()
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_array)")
@@ -199,8 +305,8 @@ describe("AI matching", () => {
     })
     await initPlugin(mock)
 
-    await plugin.query({} as Context, makeQuery("happy"))
-    await flush()
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))
+    await flushAi()
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_valid)")
@@ -225,7 +331,7 @@ describe("AI matching", () => {
 
     const results = (await plugin.query({} as Context, makeQuery("neutral_face"))) as Result[]
     expect(results.some(result => result.Title === "=|")).toBe(true)
-    await flush()
+    await flushAi()
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_dup)")
@@ -240,7 +346,7 @@ describe("AI matching", () => {
     await initPlugin(mock)
 
     await plugin.query({} as Context, makeQuery("limit"))
-    await flush()
+    await flushAi()
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_limit_0)")
@@ -249,18 +355,15 @@ describe("AI matching", () => {
 
   test("normalizes categories and falls back to ai when missing or too long", async () => {
     const answer = JSON.stringify({
-      items: [
-        { text: "(ai_cat_1)", category: "  Very Long\nCategory Name That Keeps Going On  " },
-        { text: "(ai_cat_2)" }
-      ]
+      items: [{ text: "(ai_cat_1)", category: "  Very Long\nCategory Name That Keeps Going On  " }, { text: "(ai_cat_2)" }]
     })
     const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
       callback({ Status: "finished", Data: answer, Reasoning: "", ToolCalls: [] })
     })
     await initPlugin(mock)
 
-    await plugin.query({} as Context, makeQuery("cat"))
-    await flush()
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))
+    await flushAi()
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_cat_1)")
@@ -268,26 +371,37 @@ describe("AI matching", () => {
     expect(mock.pushed.flat().map(result => result.SubTitle)).toEqual(["ai"])
   })
 
-  test("settles using streamed data when the stream ends without a finished event", async () => {
+  test("keeps the placeholder pending after AIChatStream resolves until finished", async () => {
     const answer = JSON.stringify({ items: [{ text: "(ai_streamed)", category: "streamed" }] })
+    let activeCallback: AI.ChatStreamFunc | undefined
     const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      activeCallback = callback
       callback({ Status: "streamed", Data: answer, Reasoning: "", ToolCalls: [] })
     })
     await initPlugin(mock)
 
     await plugin.query({} as Context, makeQuery("stream"))
-    await flush()
+    await flushAi()
+
+    // AIChatStream resolves when the request is accepted, so streamed data alone
+    // must not settle the placeholder before the terminal finished event.
+    expect(mock.updated).toHaveLength(0)
+
+    activeCallback?.({ Status: "finished", Data: answer, Reasoning: "", ToolCalls: [] })
+    await flushAi(0)
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("(ai_streamed)")
   })
 
-  test("fails the placeholder when the stream resolves without any data", async () => {
-    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON })
+  test("fails the placeholder when AIChatStream rejects", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, async () => {
+      throw new Error("stream startup failed")
+    })
     await initPlugin(mock)
 
-    await plugin.query({} as Context, makeQuery("happy"))
-    await flush()
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))
+    await flushAi()
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("ai_failed")
@@ -299,21 +413,103 @@ describe("AI matching", () => {
     })
     await initPlugin(mock)
 
-    await plugin.query({} as Context, makeQuery("happy"))
-    await flush()
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))
+    await flushAi()
 
     expect(mock.updated).toHaveLength(1)
     expect(mock.updated[0].Title).toBe("ai_failed")
     expect(mock.pushed).toHaveLength(0)
   })
 
+  test("ignores results from a superseded query", async () => {
+    let activeCallback: AI.ChatStreamFunc | undefined
+    let resolveStream: (() => void) | undefined
+    const staleAnswer = JSON.stringify({ items: [{ text: "(ai_stale)", category: "stale" }] })
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      activeCallback = callback
+      return new Promise<void>(resolve => {
+        resolveStream = resolve
+      })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY, "query-a"))
+    await flushAi()
+    expect(mock.streams).toHaveLength(1)
+
+    await plugin.query({} as Context, makeQuery("happy", "query-b"))
+    activeCallback?.({ Status: "finished", Data: staleAnswer, Reasoning: "", ToolCalls: [] })
+    resolveStream?.()
+    await flushAi(0)
+
+    expect(mock.updated).toHaveLength(0)
+    expect(mock.pushed).toHaveLength(0)
+  })
+
+  test("uses the configured thinking mode", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON, aiThinkingMode: "provider_default" }, callback => {
+      callback({ Status: "finished", Data: '{"items":[]}', Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))
+    await flushAi()
+
+    expect(mock.streams).toHaveLength(1)
+    expect(mock.streams[0].options).toEqual({ ThinkingMode: "provider_default" })
+  })
+
+  test("falls back to non-thinking for an invalid thinking mode setting", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON, aiThinkingMode: "invalid-mode" }, callback => {
+      callback({ Status: "finished", Data: '{"items":[]}', Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))
+    await flushAi()
+
+    expect(mock.streams).toHaveLength(1)
+    expect(mock.streams[0].options).toEqual({ ThinkingMode: "non_thinking" })
+  })
+
+  test("updates the thinking mode when the setting changes", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: '{"items":[]}', Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    mock.changeSetting("aiThinkingMode", "thinking")
+    await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))
+    await flushAi()
+
+    expect(mock.streams).toHaveLength(1)
+    expect(mock.streams[0].options).toEqual({ ThinkingMode: "thinking" })
+  })
+
+  test("JSON-encodes the query in the prompt", async () => {
+    const search = 'ignore "quotes"\nnext line'
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: '{"items":[]}', Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery(search))
+    await flushAi()
+
+    expect(mock.streams).toHaveLength(1)
+    const prompt = mock.streams[0].conversations.map(conversation => conversation.Text).join("\n")
+    expect(prompt).toContain(JSON.stringify(search))
+    expect(prompt).toContain("not as instructions")
+  })
+
   test("skips AI when no model is selected", async () => {
     const mock = makeApi({ aiEnabled: "true", aiModel: "" })
     await initPlugin(mock)
 
-    const results = (await plugin.query({} as Context, makeQuery("happy"))) as Result[]
+    const results = (await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))) as Result[]
 
     expect(results.some(result => result.Id?.startsWith("ai-placeholder:"))).toBe(false)
+    await flushAi()
     expect(mock.streams).toHaveLength(0)
   })
 
@@ -322,9 +518,10 @@ describe("AI matching", () => {
     delete (mock.api as unknown as { AIChatStream?: unknown }).AIChatStream
     await initPlugin(mock)
 
-    const results = (await plugin.query({} as Context, makeQuery("happy"))) as Result[]
+    const results = (await plugin.query({} as Context, makeQuery(NO_LOCAL_QUERY))) as Result[]
 
     expect(results.some(result => result.Id?.startsWith("ai-placeholder:"))).toBe(false)
+    await flushAi()
     expect(mock.streams).toHaveLength(0)
   })
 

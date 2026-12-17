@@ -1,8 +1,6 @@
 {
   "Id": "9f479da0-2c9f-412c-80f1-02f2bdc10263",
-  "TriggerKeywords": [
-    "kao"
-  ],
+  "TriggerKeywords": ["kao"],
   "Name": "i18n:plugin_name",
   "Description": "i18n:plugin_desc",
   "Author": "dragonish",
@@ -12,11 +10,7 @@
   "Website": "https://github.com/dragonish/Wox.Plugin.Kaomoji",
   "Entry": "index.js",
   "Icon": "relative:images/app.svg",
-  "SupportedOS": [
-    "Windows",
-    "Linux",
-    "Darwin"
-  ],
+  "SupportedOS": ["Windows", "Linux", "Darwin"],
   "I18n": {
     "en_US": {
       "plugin_name": "Kaomoji",
@@ -44,7 +38,12 @@
       "setting_ai_label": "AI matching",
       "setting_ai_model_label": "AI model",
       "setting_ai_model_tooltip": "Model used for kaomoji matching. Configure AI providers in Wox settings.",
-      "setting_ai_tooltip": "When enabled, Wox AI suggests additional kaomoji for searches of 2 or more characters. Choose the AI model used for matching below."
+      "setting_ai_thinking_mode_label": "Thinking mode",
+      "setting_ai_thinking_mode_non_thinking": "Non-thinking (fastest)",
+      "setting_ai_thinking_mode_provider_default": "Provider default",
+      "setting_ai_thinking_mode_thinking": "Thinking (quality)",
+      "setting_ai_thinking_mode_tooltip": "Controls whether the model reasons before replying. Non-thinking is fastest; provider default and thinking may improve quality at the cost of latency.",
+      "setting_ai_tooltip": "When enabled, Wox AI suggests kaomoji when local results are sparse, after a short typing pause. Choose the AI model used for matching below."
     },
     "ja_JP": {
       "plugin_name": "顔文字",
@@ -72,7 +71,12 @@
       "setting_ai_label": "AI マッチング",
       "setting_ai_model_label": "AI モデル",
       "setting_ai_model_tooltip": "顔文字の照合に使うモデルです。AI プロバイダーは Wox の設定で構成します。",
-      "setting_ai_tooltip": "有効にすると、2 文字以上の検索で Wox AI が顔文字を追加提案します。照合に使う AI モデルは下で選択してください。"
+      "setting_ai_thinking_mode_label": "思考モード",
+      "setting_ai_thinking_mode_non_thinking": "非思考（最速）",
+      "setting_ai_thinking_mode_provider_default": "プロバイダー既定",
+      "setting_ai_thinking_mode_thinking": "思考（品質重視）",
+      "setting_ai_thinking_mode_tooltip": "応答前にモデルが推論するかを制御します。非思考が最速で、プロバイダー既定と思考は遅くなりますが品質が向上する場合があります。",
+      "setting_ai_tooltip": "有効にすると、ローカル結果が少ない検索で、入力が落ち着いた後に Wox AI が顔文字を提案します。照合に使う AI モデルは下で選択してください。"
     },
     "zh_CN": {
       "plugin_name": "颜文字",
@@ -100,7 +104,12 @@
       "setting_ai_label": "AI 匹配",
       "setting_ai_model_label": "AI 模型",
       "setting_ai_model_tooltip": "用于颜文字匹配的模型，请在 Wox 的 AI 设置中配置提供商。",
-      "setting_ai_tooltip": "启用后，搜索 2 个以上字符时由 Wox AI 补充推荐颜文字。请在下方选择用于匹配的 AI 模型。"
+      "setting_ai_thinking_mode_label": "思考模式",
+      "setting_ai_thinking_mode_non_thinking": "非思考（最快）",
+      "setting_ai_thinking_mode_provider_default": "提供商默认",
+      "setting_ai_thinking_mode_thinking": "思考（质量优先）",
+      "setting_ai_thinking_mode_tooltip": "控制模型回复前是否进行推理。非思考最快；提供商默认和思考可能提升质量，但耗时更长。",
+      "setting_ai_tooltip": "启用后，当本地结果较少时，Wox AI 会在停止输入片刻后补充推荐颜文字。请在下方选择用于匹配的 AI 模型。"
     }
   },
   "Features": [
@@ -133,6 +142,33 @@
         "Label": "i18n:setting_ai_model_label",
         "DefaultValue": "",
         "Tooltip": "i18n:setting_ai_model_tooltip"
+      },
+      "DisabledInPlatforms": [],
+      "IsPlatformSpecific": false
+    },
+    {
+      "Type": "select",
+      "Value": {
+        "Key": "aiThinkingMode",
+        "Label": "i18n:setting_ai_thinking_mode_label",
+        "DefaultValue": "non_thinking",
+        "Tooltip": "i18n:setting_ai_thinking_mode_tooltip",
+        "IsMulti": false,
+        "Options": [
+          {
+            "Label": "i18n:setting_ai_thinking_mode_non_thinking",
+            "Value": "non_thinking"
+          },
+          {
+            "Label": "i18n:setting_ai_thinking_mode_provider_default",
+            "Value": "provider_default"
+          },
+          {
+            "Label": "i18n:setting_ai_thinking_mode_thinking",
+            "Value": "thinking"
+          }
+        ],
+        "Validators": []
       },
       "DisabledInPlatforms": [],
       "IsPlatformSpecific": false
