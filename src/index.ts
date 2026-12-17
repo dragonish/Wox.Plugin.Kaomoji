@@ -10,7 +10,9 @@ const SETTING_AI_ENABLED_KEY = "aiEnabled"
 const SETTING_AI_MODEL_KEY = "aiModel"
 const MAX_LOCAL_RESULTS = 100
 const BROWSE_COUNT = 60
-const MAX_AI_RESULTS = 12
+const MAX_AI_RESULTS = 8
+const MAX_AI_TEXT_LENGTH = 40
+const MAX_AI_CATEGORY_LENGTH = 24
 
 const appIcon: WoxImage = {
   ImageType: "relative",
@@ -259,43 +261,179 @@ interface AiItem {
   category?: string
 }
 
-function parseAiItems(raw: string): AiItem[] {
-  const trimmed = raw.trim()
-  if (!trimmed) {
-    return []
+/**
+ * Find the end of the balanced JSON object/array starting at `start`, ignoring
+ * brackets inside JSON strings. Returns -1 when the value is incomplete.
+ */
+function findJsonValueEnd(text: string, start: number): number {
+  const stack: string[] = []
+  let inString = false
+  let escaped = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === "\\") {
+        escaped = true
+      } else if (ch === "\"") {
+        inString = false
+      }
+      continue
+    }
+    if (ch === "\"") {
+      inString = true
+      continue
+    }
+    if (ch === "{" || ch === "[") {
+      stack.push(ch)
+      continue
+    }
+    if (ch === "}" || ch === "]") {
+      const open = stack.pop()
+      if ((ch === "}" && open !== "{") || (ch === "]" && open !== "[")) {
+        return -1
+      }
+      if (stack.length === 0) {
+        return i
+      }
+    }
   }
-  const candidates = [trimmed]
-  const start = trimmed.indexOf("{")
-  const end = trimmed.lastIndexOf("}")
-  if (start >= 0 && end > start) {
-    candidates.push(trimmed.slice(start, end + 1))
+  return -1
+}
+
+function extractJsonCandidates(raw: string): string[] {
+  const candidates: string[] = []
+  const add = (value: string): void => {
+    const trimmed = value.trim()
+    if (trimmed && !candidates.includes(trimmed)) {
+      candidates.push(trimmed)
+    }
   }
-  for (const candidate of candidates) {
+  const fence = /```(?:json)?\s*([\s\S]*?)```/gi
+  for (let match = fence.exec(raw); match; match = fence.exec(raw)) {
+    add(match[1])
+  }
+  add(raw)
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== "{" && raw[i] !== "[") {
+      continue
+    }
+    const end = findJsonValueEnd(raw, i)
+    if (end >= 0) {
+      add(raw.slice(i, end + 1))
+    }
+  }
+  return candidates
+}
+
+/** Returns raw items, or undefined when the response is not a recognisable JSON payload. */
+function parseAiItems(raw: string): unknown[] | undefined {
+  if (!raw.trim()) {
+    return undefined
+  }
+  for (const candidate of extractJsonCandidates(raw)) {
     try {
-      const parsed = JSON.parse(candidate) as { items?: Array<{ text?: string; category?: string }> }
-      if (parsed && Array.isArray(parsed.items)) {
-        return parsed.items
-          .filter(item => item && typeof item.text === "string" && item.text.trim())
-          .map(item => ({ text: (item.text as string).trim(), category: typeof item.category === "string" ? item.category : undefined }))
+      const parsed = JSON.parse(candidate) as unknown
+      if (Array.isArray(parsed)) {
+        return parsed
+      }
+      if (parsed && typeof parsed === "object" && Array.isArray((parsed as { items?: unknown }).items)) {
+        return (parsed as { items: unknown[] }).items
       }
     } catch {
       // try the next candidate
     }
   }
-  // Fallback: scan the raw text for catalog kaomoji that appear in it.
-  const found: AiItem[] = []
-  const seen = new Set<string>()
-  for (const entry of entries) {
-    if (entry.text.length < 2 || seen.has(entry.text) || !trimmed.includes(entry.text)) {
+  return undefined
+}
+
+/** Normalized comparison key only; the original text is what gets displayed. */
+function aiDedupeKey(text: string): string {
+  return text.normalize("NFKC").replace(/\s+/g, " ").trim()
+}
+
+function hasKaomojiSymbol(text: string): boolean {
+  for (const ch of text) {
+    if (/[A-Za-z0-9\s]/.test(ch)) {
       continue
     }
-    seen.add(entry.text)
-    found.push({ text: entry.text })
-    if (found.length >= MAX_AI_RESULTS) {
-      break
+    const code = ch.codePointAt(0) ?? 0
+    if (
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0x3400 && code <= 0x9fff) ||
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0xff10 && code <= 0xff19) ||
+      (code >= 0xff21 && code <= 0xff3a) ||
+      (code >= 0xff41 && code <= 0xff5a)
+    ) {
+      continue
+    }
+    return true
+  }
+  return false
+}
+
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) {
+      return true
     }
   }
-  return found
+  return false
+}
+
+function replaceControlCharacters(value: string): string {
+  let result = ""
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    result += code < 0x20 || code === 0x7f ? " " : value[i]
+  }
+  return result
+}
+
+function normalizeAiText(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined
+  }
+  const text = value.trim()
+  if (!text || hasControlCharacter(text)) {
+    return undefined
+  }
+  if (Array.from(text).length > MAX_AI_TEXT_LENGTH) {
+    return undefined
+  }
+  if (/^<[a-z][a-z0-9 _-]*>$/i.test(text)) {
+    return undefined
+  }
+  if (!findByText(text) && !hasKaomojiSymbol(text)) {
+    return undefined
+  }
+  return text
+}
+
+function normalizeAiCategory(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined
+  }
+  const cleaned = replaceControlCharacters(value).replace(/\s+/g, " ").trim()
+  if (!cleaned) {
+    return undefined
+  }
+  return Array.from(cleaned).slice(0, MAX_AI_CATEGORY_LENGTH).join("").trim() || undefined
+}
+
+function normalizeAiItem(raw: unknown): AiItem | undefined {
+  if (!raw || typeof raw !== "object") {
+    return undefined
+  }
+  const item = raw as { text?: unknown; category?: unknown }
+  const text = normalizeAiText(item.text)
+  if (!text) {
+    return undefined
+  }
+  return { text, category: normalizeAiCategory(item.category) }
 }
 
 async function updatePlaceholder(ctx: Context, placeholderId: string, fields: Partial<UpdatableResult>): Promise<void> {
@@ -321,13 +459,22 @@ async function failAiPlaceholder(ctx: Context, placeholderId: string): Promise<v
 
 async function handleAiResult(ctx: Context, query: Query, placeholderId: string, shownTexts: Set<string>, raw: string): Promise<void> {
   const items = parseAiItems(raw)
-  const seen = new Set<string>(shownTexts)
+  if (!items) {
+    await failAiPlaceholder(ctx, placeholderId)
+    return
+  }
+  const seen = new Set<string>(Array.from(shownTexts, aiDedupeKey))
   const aiEntries: KaomojiEntry[] = []
-  for (const item of items) {
-    if (seen.has(item.text)) {
+  for (const rawItem of items) {
+    const item = normalizeAiItem(rawItem)
+    if (!item) {
       continue
     }
-    seen.add(item.text)
+    const key = aiDedupeKey(item.text)
+    if (!key || seen.has(key)) {
+      continue
+    }
+    seen.add(key)
     aiEntries.push(findByText(item.text) ?? aiEntry(item.text, item.category))
     if (aiEntries.length >= MAX_AI_RESULTS) {
       break
@@ -366,15 +513,37 @@ async function handleAiResult(ctx: Context, query: Query, placeholderId: string,
 async function startAiMatch(ctx: Context, query: Query, search: string, model: AI.AIModel, placeholderId: string, shownTexts: Set<string>): Promise<void> {
   let settled = false
   let finalData = ""
+  const settleWithResult = async (data: string): Promise<void> => {
+    try {
+      if (data.trim()) {
+        await handleAiResult(ctx, query, placeholderId, shownTexts, data)
+      } else {
+        await failAiPlaceholder(ctx, placeholderId)
+      }
+    } catch {
+      await failAiPlaceholder(ctx, placeholderId)
+    }
+  }
   const conversations: AI.Conversation[] = [
-    { Role: "system", Text: "You are a kaomoji matcher and generator. Return JSON only.", Timestamp: Date.now() },
+    {
+      Role: "system",
+      Text: "You are a kaomoji matcher. Reply with strict JSON only, without markdown or explanations.",
+      Timestamp: Date.now()
+    },
     {
       Role: "user",
       Text:
-        `Query: ${search}\n` +
-        `Return JSON: {"items": [{"text": "(≧▽≦)", "category": "happy"}]}. ` +
-        `Return up to ${MAX_AI_RESULTS} kaomoji (Japanese emoticons) that match the query's meaning or mood. ` +
-        `Prefer well-known kaomoji; you may also generate new ones. Always include a short lowercase category word for each item.`,
+        `Query: ${search}\n\n` +
+        `Suggest Japanese kaomoji (emoticons) that genuinely match the query's meaning, mood, or situation.\n` +
+        `Return a JSON object with an "items" array. Each item must have:\n` +
+        `- "text": one single-line kaomoji, at most ${MAX_AI_TEXT_LENGTH} characters\n` +
+        `- "category": one short lowercase English word\n` +
+        `Rules:\n` +
+        `- Return at most ${MAX_AI_RESULTS} items, ideally 3-6. Fewer relevant items are better than filling the list.\n` +
+        `- Only include kaomoji you are confident match the query. If none genuinely match, return {"items":[]}.\n` +
+        `- Never copy instructions or placeholders as items, and do not repeat items.\n` +
+        `- Prefer well-known existing kaomoji; only create a new one when necessary.\n` +
+        `- Do not include explanations or extra quotes in "text".`,
       Timestamp: Date.now()
     }
   ]
@@ -395,10 +564,14 @@ async function startAiMatch(ctx: Context, query: Query, search: string, model: A
         finalData = streamData.Data || finalData
         if (!settled) {
           settled = true
-          void handleAiResult(ctx, query, placeholderId, shownTexts, finalData)
+          void settleWithResult(finalData)
         }
       }
     })
+    if (!settled) {
+      settled = true
+      await settleWithResult(finalData)
+    }
   } catch {
     if (!settled) {
       settled = true

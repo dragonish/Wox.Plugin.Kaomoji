@@ -109,6 +109,10 @@ describe("AI matching", () => {
     expect(mock.streams).toHaveLength(1)
     expect(mock.streams[0].model).toEqual({ Name: "test-model", Provider: "openai", ProviderAlias: "work" })
     expect(mock.streams[0].options).toEqual({ ThinkingMode: "non_thinking" })
+    const prompt = mock.streams[0].conversations.map(conversation => conversation.Text).join("\n")
+    expect(prompt).not.toContain("(≧▽≦)")
+    expect(prompt).toContain('{"items":[]}')
+    expect(prompt).toContain("single-line")
 
     await flush()
 
@@ -133,8 +137,8 @@ describe("AI matching", () => {
     expect(mock.updated[0].SubTitle).toBe("smug")
   })
 
-  test("falls back to catalog matches when the response is not JSON", async () => {
-    const answer = "Try :) or maybe LOVE★⌒ヾ(^-'*) instead."
+  test("does not extract catalog kaomoji from a non-JSON response", async () => {
+    const answer = "Try (≧▽≦) or maybe LOVE★⌒ヾ(^-'*) instead."
     const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
       callback({ Status: "finished", Data: answer, Reasoning: "", ToolCalls: [] })
     })
@@ -144,7 +148,149 @@ describe("AI matching", () => {
     await flush()
 
     expect(mock.updated).toHaveLength(1)
-    expect(answer).toContain(mock.updated[0].Title)
+    expect(mock.updated[0].Title).toBe("ai_failed")
+    expect(mock.updated[0].Title).not.toBe("(≧▽≦)")
+    expect(mock.pushed).toHaveLength(0)
+  })
+
+  test("shows the no-result state for an empty items array", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: '{"items":[]}', Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery("happy"))
+    await flush()
+
+    expect(mock.updated).toHaveLength(1)
+    expect(mock.updated[0].Title).toBe("ai_no_result")
+    expect(mock.pushed).toHaveLength(0)
+  })
+
+  test("accepts a top-level array payload", async () => {
+    const answer = JSON.stringify([{ text: "(ai_array)", category: "calm" }])
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: answer, Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery("calm"))
+    await flush()
+
+    expect(mock.updated).toHaveLength(1)
+    expect(mock.updated[0].Title).toBe("(ai_array)")
+    expect(mock.updated[0].SubTitle).toBe("calm")
+  })
+
+  test("filters invalid AI items and keeps valid ones", async () => {
+    const answer = JSON.stringify({
+      items: [
+        { text: "", category: "empty" },
+        { text: "happy", category: "word" },
+        { text: "first\nsecond", category: "multiline" },
+        { text: "<kaomoji>", category: "placeholder" },
+        { text: `(${"a".repeat(40)})`, category: "long" },
+        { text: 123, category: "number" },
+        { text: "(ai_valid)", category: "valid" }
+      ]
+    })
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: answer, Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery("happy"))
+    await flush()
+
+    expect(mock.updated).toHaveLength(1)
+    expect(mock.updated[0].Title).toBe("(ai_valid)")
+    expect(mock.updated[0].SubTitle).toBe("valid")
+    expect(mock.pushed).toHaveLength(0)
+  })
+
+  test("dedupes AI items by normalized text and against local results", async () => {
+    const answer = JSON.stringify({
+      items: [
+        { text: "(ai_dup)", category: "one" },
+        { text: " (ai_dup) ", category: "two" },
+        { text: "（ai_dup）", category: "three" },
+        { text: "=|", category: "neutral" },
+        { text: "(=dup2=)", category: "four" }
+      ]
+    })
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: answer, Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    const results = (await plugin.query({} as Context, makeQuery("neutral_face"))) as Result[]
+    expect(results.some(result => result.Title === "=|")).toBe(true)
+    await flush()
+
+    expect(mock.updated).toHaveLength(1)
+    expect(mock.updated[0].Title).toBe("(ai_dup)")
+    expect(mock.pushed.flat().map(result => result.Title)).toEqual(["(=dup2=)"])
+  })
+
+  test("caps AI results at the configured limit", async () => {
+    const items = Array.from({ length: 10 }, (_, i) => ({ text: `(ai_limit_${i})`, category: "limit" }))
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: JSON.stringify({ items }), Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery("limit"))
+    await flush()
+
+    expect(mock.updated).toHaveLength(1)
+    expect(mock.updated[0].Title).toBe("(ai_limit_0)")
+    expect(mock.pushed.flat()).toHaveLength(7)
+  })
+
+  test("normalizes categories and falls back to ai when missing or too long", async () => {
+    const answer = JSON.stringify({
+      items: [
+        { text: "(ai_cat_1)", category: "  Very Long\nCategory Name That Keeps Going On  " },
+        { text: "(ai_cat_2)" }
+      ]
+    })
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "finished", Data: answer, Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery("cat"))
+    await flush()
+
+    expect(mock.updated).toHaveLength(1)
+    expect(mock.updated[0].Title).toBe("(ai_cat_1)")
+    expect(mock.updated[0].SubTitle).toBe("Very Long Category Name")
+    expect(mock.pushed.flat().map(result => result.SubTitle)).toEqual(["ai"])
+  })
+
+  test("settles using streamed data when the stream ends without a finished event", async () => {
+    const answer = JSON.stringify({ items: [{ text: "(ai_streamed)", category: "streamed" }] })
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON }, callback => {
+      callback({ Status: "streamed", Data: answer, Reasoning: "", ToolCalls: [] })
+    })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery("stream"))
+    await flush()
+
+    expect(mock.updated).toHaveLength(1)
+    expect(mock.updated[0].Title).toBe("(ai_streamed)")
+  })
+
+  test("fails the placeholder when the stream resolves without any data", async () => {
+    const mock = makeApi({ aiEnabled: "true", aiModel: MODEL_JSON })
+    await initPlugin(mock)
+
+    await plugin.query({} as Context, makeQuery("happy"))
+    await flush()
+
+    expect(mock.updated).toHaveLength(1)
+    expect(mock.updated[0].Title).toBe("ai_failed")
   })
 
   test("shows the failure state when the stream reports an error", async () => {
