@@ -199,7 +199,7 @@ function buildActions(entry: KaomojiEntry, uid: string): ResultAction[] {
     ContextData: { text: entry.text, category: entry.category, source: entry.sources.includes("ai") ? "ai" : "" },
     Action: async (actionCtx: Context) => {
       await api.Copy(actionCtx, { type: "text", text: entry.text })
-      await api.Notify(actionCtx, await t(actionCtx, "notify_copied"))
+      await api.ShowToastMsg(actionCtx, { Message: await t(actionCtx, "notify_copied") })
       await api.HideApp(actionCtx)
     }
   }
@@ -217,10 +217,10 @@ function buildActions(entry: KaomojiEntry, uid: string): ResultAction[] {
             ImageData: `data:image/png;base64,${image.buffer.toString("base64")}`
           }
         })
-        await api.Notify(actionCtx, await t(actionCtx, "notify_copied_image"))
+        await api.ShowToastMsg(actionCtx, { Message: await t(actionCtx, "notify_copied_image") })
         await api.HideApp(actionCtx)
       } catch (e) {
-        await api.Notify(actionCtx, await t(actionCtx, "error_image_failed", String(e)))
+        await api.ShowToastMsg(actionCtx, { Message: await t(actionCtx, "error_image_failed", String(e)) })
       }
     }
   }
@@ -231,9 +231,9 @@ function buildActions(entry: KaomojiEntry, uid: string): ResultAction[] {
       try {
         const image = await renderKaomojiImage(entry.text, await previewTheme(actionCtx))
         const filePath = saveToDesktop(entry.text, image.buffer, "png")
-        await api.Notify(actionCtx, await t(actionCtx, "notify_saved_image", filePath))
+        await api.ShowToastMsg(actionCtx, { Message: await t(actionCtx, "notify_saved_image", filePath) })
       } catch (e) {
-        await api.Notify(actionCtx, await t(actionCtx, "error_image_failed", String(e)))
+        await api.ShowToastMsg(actionCtx, { Message: await t(actionCtx, "error_image_failed", String(e)) })
       }
       await api.HideApp(actionCtx)
     }
@@ -244,9 +244,9 @@ function buildActions(entry: KaomojiEntry, uid: string): ResultAction[] {
     Action: async (actionCtx: Context) => {
       try {
         const filePath = saveToDesktop(entry.text, entry.text, "txt")
-        await api.Notify(actionCtx, await t(actionCtx, "notify_saved", filePath))
+        await api.ShowToastMsg(actionCtx, { Message: await t(actionCtx, "notify_saved", filePath) })
       } catch (e) {
-        await api.Notify(actionCtx, await t(actionCtx, "error_save_failed", String(e)))
+        await api.ShowToastMsg(actionCtx, { Message: await t(actionCtx, "error_save_failed", String(e)) })
       }
       await api.HideApp(actionCtx)
     }
